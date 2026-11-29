@@ -20,7 +20,8 @@ This script provides a comprehensive analysis of all S3 buckets in an AWS accoun
 -   Python 3.8+
 -   An AWS account with credentials configured via the AWS CLI.
 -   Required IAM permissions for the user/role running the script:
-    -   `s3:ListAllMyBuckets`, `s3:GetBucket*`, `s3:ListBucket`
+    -   `s3:ListAllMyBuckets`, `s3:GetBucket*`, `s3:GetLifecycleConfiguration`, `s3:ListBucket`
+        (`s3:GetLifecycleConfiguration` is not covered by `s3:GetBucket*`; without it every bucket is skipped)
     -   `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`
     -   `ce:GetCostAndUsage`
 
