@@ -16,10 +16,10 @@ a PDF report to `reports/`. The reports hold bucket names, regions, sizes, costs
 | Control | Where |
 |---|---|
 | Every AWS call is a read. Nothing is created, changed or deleted | `s3_analyzer.py` |
-| Object contents are never read. At most 1,000 keys per bucket are listed, to find the first and last change dates | `analyze_objects` |
-| Object keys, folder names and file types are not written to the reports | `get_s3_insights` builds the report rows without them |
+| Object contents are never read. At most 1,000 keys per bucket are listed, to find the newest change date | `analyze_objects` |
+| Object keys, folder names and file types are not kept or written to the reports | `analyze_objects` |
 | No credentials in the code. boto3 reads them from the named AWS profile | `get_s3_insights` |
-| A bucket the profile cannot read is skipped with a warning that names only the AWS error code | `get_bucket_storage_info`, `get_bucket_cost`, `analyze_objects` |
+| A bucket the profile cannot read is skipped with a warning that names only the AWS error code | `get_bucket_storage_info`, `get_bucket_cost`, `analyze_objects`, `get_s3_insights` |
 
 ## The permissions it needs
 
@@ -33,14 +33,14 @@ Give the profile only these actions. They are every call the script makes.
 | `s3:GetLifecycleConfiguration` | `get_bucket_lifecycle_configuration` |
 | `s3:ListBucket` | `list_objects_v2` |
 | `cloudwatch:GetMetricData` | `get_metric_data` |
-| `ce:GetCostAndUsage` | `get_cost_and_usage` |
+| `ce:GetCostAndUsageWithResources` | `get_cost_and_usage_with_resources` |
 
-The list in `README.md` is broader (`s3:GetBucket*`, `cloudwatch:ListMetrics`) and does not include
-`s3:GetLifecycleConfiguration`.
+The list in `README.md` is broader (`s3:GetBucket*`, `cloudwatch:ListMetrics`).
 
 ## What is checked on every change
 
-Nothing yet. There is no CI workflow, no test and no scan.
+Nothing runs automatically: there is no CI workflow and no scan. `python -m unittest` runs one test,
+`test_s3_analyzer.py`, against stubbed AWS clients.
 
 ## What is not covered yet
 

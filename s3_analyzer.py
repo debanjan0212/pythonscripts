@@ -38,20 +38,21 @@ def get_bucket_storage_info(cloudwatch_client, bucket_name):
         return "N/A"
 
 def get_bucket_cost(costexplorer_client, bucket_name):
+    # RESOURCE_ID needs the WithResources API: opt-in, start no earlier than 14 days ago, daily outside EC2.
     try:
-        end_date = datetime.now()
-        start_date = end_date - timedelta(days=30)
-        response = costexplorer_client.get_cost_and_usage(
+        end_date = datetime.now(timezone.utc)  # Cost Explorer dates are UTC
+        start_date = end_date - timedelta(days=13)
+        response = costexplorer_client.get_cost_and_usage_with_resources(
             TimePeriod={'Start': start_date.strftime('%Y-%m-%d'), 'End': end_date.strftime('%Y-%m-%d')},
-            Granularity='MONTHLY', Metrics=['BlendedCost'],
+            Granularity='DAILY', Metrics=['BlendedCost'],
             Filter={"And": [{"Dimensions": {"Key": "SERVICE", "Values": ["Amazon Simple Storage Service"]}}, {"Dimensions": {"Key": "RESOURCE_ID", "Values": [bucket_name]}}]}
         )
-        amount = response['ResultsByTime'][0]['Total']['BlendedCost']['Amount']
-        return f"${float(amount):.2f}"
+        amount = sum(float(day['Total']['BlendedCost']['Amount']) for day in response['ResultsByTime'])
+        return f"${amount:.2f}"
     except ClientError as e:
         error_code = e.response['Error']['Code']
-        if error_code == 'ValidationException':
-            print(f"  - Info: Cost Explorer ValidationException. Enable 'Resource and tag-level data' in AWS Billing preferences.")
+        if error_code in ('ValidationException', 'DataUnavailableException'):
+            print(f"  - Info: Cost Explorer {error_code}. Turn on resource-level data in Cost Management preferences.")
         else: print(f"  - Warning: Could not get Cost Explorer data. Reason: {error_code}")
         return "N/A"
 
@@ -62,23 +63,24 @@ def get_s3_insights():
     print(f"Using AWS Profile: '{aws_profile}'")
     try:
         session = boto3.Session(profile_name=aws_profile)
-        s3_client, cloudwatch_client, costexplorer_client = (
-            session.client('s3'), session.client('cloudwatch', region_name='us-east-1'), session.client('ce', region_name='us-east-1')
-        )
+        s3_client, costexplorer_client = session.client('s3'), session.client('ce', region_name='us-east-1')
         response = s3_client.list_buckets()
     except Exception as e:
         print(f"Error setting up AWS clients: {e}"); return
 
-    buckets_data = []
+    buckets_data, cloudwatch_clients = [], {}
     for bucket in response['Buckets']:
         bucket_name = bucket['Name']
         print(f"\nAnalyzing Bucket: {bucket_name}")
         try:
+            location = s3_client.get_bucket_location(Bucket=bucket_name)['LocationConstraint'] or 'us-east-1'
+            location = {'EU': 'eu-west-1'}.get(location, location)  # legacy value for old eu-west-1 buckets
             print(f"  - Getting storage and cost info...")
-            total_storage = get_bucket_storage_info(cloudwatch_client, bucket_name)
+            # S3 storage metrics live in the bucket's own region.
+            if location not in cloudwatch_clients: cloudwatch_clients[location] = session.client('cloudwatch', region_name=location)
+            total_storage = get_bucket_storage_info(cloudwatch_clients[location], bucket_name)
             estimated_cost = get_bucket_cost(costexplorer_client, bucket_name)
             
-            location = s3_client.get_bucket_location(Bucket=bucket_name)['LocationConstraint'] or 'us-east-1'
             versioning_status = s3_client.get_bucket_versioning(Bucket=bucket_name).get('Status', 'Not Enabled')
             try:
                 s3_client.get_bucket_lifecycle_configuration(Bucket=bucket_name); deletion_policy = "Enabled"
@@ -86,15 +88,17 @@ def get_s3_insights():
                 if e.response['Error']['Code'] == 'NoSuchLifecycleConfiguration': deletion_policy = "Not Enabled"
                 else: raise
             
-            first_record_date, last_record_date, folder_structure, doc_types = analyze_objects(s3_client, bucket_name)
+            last_record_date = analyze_objects(s3_client, bucket_name)
             is_working = "Yes" if last_record_date and (datetime.now(timezone.utc) - last_record_date).days < 30 else "No"
             
             buckets_data.append({
                 'Account Profile': aws_profile, 'Bucket Name': bucket_name, 'Total Storage': total_storage,
-                'Est. Cost (Last 30d)': estimated_cost, 'Creation Date': bucket['CreationDate'].strftime("%Y-%m-%d"),
+                'Cost (Last 13d)': estimated_cost, 'Creation Date': bucket['CreationDate'].strftime("%Y-%m-%d"),
                 'Region': location, 'Versioning': versioning_status, 'Deletion Policy': deletion_policy,
                 'Is Working Bucket': is_working
             })
+        except ClientError as e:
+            print(f"  - Warning: Skipping '{bucket_name}'. Reason: {e.response['Error']['Code']}")
         except Exception as e:
             print(f"An unexpected error occurred while analyzing bucket '{bucket_name}': {e}")
 
@@ -104,29 +108,26 @@ def get_s3_insights():
     df = pd.DataFrame(buckets_data)
     
     # --- Generate Both Reports ---
+    os.makedirs('reports', exist_ok=True)
     generate_excel_report(df, aws_profile)
     generate_pdf_report(df, aws_profile)
 
 def analyze_objects(s3_client, bucket_name, sample_size=1000):
+    """Newest LastModified among the first `sample_size` keys, or None."""
     paginator = s3_client.get_paginator('list_objects_v2'); pages = paginator.paginate(Bucket=bucket_name)
-    first_record_date, last_record_date, folder_structure, doc_types, obj_count = None, None, set(), {}, 0
+    last_record_date, obj_count = None, 0
     try:
         for page in pages:
             if 'Contents' not in page: continue
             for obj in page['Contents']:
                 obj_count += 1; mod_time = obj['LastModified']
-                if first_record_date is None or mod_time < first_record_date: first_record_date = mod_time
                 if last_record_date is None or mod_time > last_record_date: last_record_date = mod_time
-                key = obj['Key']
-                if '/' in key: folder_structure.add(key.split('/')[0])
-                if '.' in os.path.basename(key):
-                    doc_types[key.split('.')[-1].lower()] = doc_types.get(key.split('.')[-1].lower(), 0) + 1
                 if obj_count >= sample_size: break
             if obj_count >= sample_size: break
     except ClientError as e:
         print(f"  - Warning: Could not list objects in '{bucket_name}'. Skipping object analysis. Error: {e.response['Error']['Code']}")
-        return None, None, [], {}
-    return first_record_date, last_record_date, list(folder_structure), doc_types
+        return None
+    return last_record_date
 
 # --- REPORTING FUNCTIONS ---
 
