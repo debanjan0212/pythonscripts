@@ -7,11 +7,8 @@ This script provides a comprehensive analysis of all S3 buckets in an AWS accoun
 -   Lists all S3 buckets in the specified AWS account.
 -   Retrieves key metadata: Creation Date, Region, Versioning, and Deletion Policies.
 -   Calculates total storage utilization using Amazon CloudWatch.
--   Estimates the monthly cost of each bucket using AWS Cost Explorer.
--   Analyzes a sample of objects to determine:
-    -   First and last modified dates.
-    -   Top-level folder structures.
-    -   A summary of stored document types.
+-   Reports each bucket's cost over the last 13 days from AWS Cost Explorer resource-level data.
+-   Lists up to 1,000 objects per bucket and marks it as a working bucket if one of them changed in the last 30 days. Object contents, folder names and file types are not collected.
 -   Generates multi-sheet Excel reports, with a dedicated tab for each region.
 -   Generates a formatted PDF report with a summary and region-specific pages.
 
@@ -23,14 +20,14 @@ This script provides a comprehensive analysis of all S3 buckets in an AWS accoun
     -   `s3:ListAllMyBuckets`, `s3:GetBucket*`, `s3:GetLifecycleConfiguration`, `s3:ListBucket`
         (`s3:GetLifecycleConfiguration` is not covered by `s3:GetBucket*`; without it every bucket is skipped)
     -   `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`
-    -   `ce:GetCostAndUsage`
+    -   `ce:GetCostAndUsageWithResources`
 
 ## Setup
 
 1.  **Clone the repository:**
     ```bash
-    git clone <your-repo-url>
-    cd aws-s3-reporter
+    git clone https://github.com/debanjan0212/pythonscripts.git
+    cd pythonscripts
     ```
 
 2.  **Create and activate a virtual environment:**
@@ -45,7 +42,7 @@ This script provides a comprehensive analysis of all S3 buckets in an AWS accoun
     ```
 
 4.  **Configure AWS Cost Explorer:**
-    For the cost reporting feature to work, you must enable "Resource and tag-level data" in the AWS Billing console. This can take up to 24 hours to take effect.
+    Per-bucket cost comes from the `GetCostAndUsageWithResources` API, which only works once resource-level data is turned on in the Cost Explorer settings (Cost Management preferences). It only returns the last 14 days. Until it is on, the cost column shows `N/A`. This can take up to 24 hours to take effect.
 
 ## How to Run
 
@@ -62,4 +59,12 @@ The script uses the AWS profile set in your environment.
     python s3_analyzer.py
     ```
 
-The generated reports will be saved in the `reports/` directory.
+The generated reports will be saved in the `reports/` directory, which is created if it does not exist.
+
+## Test
+
+The test stubs every AWS call, so it needs no credentials and makes no network calls:
+
+```bash
+python -m unittest -v
+```
